@@ -80,11 +80,13 @@ export interface TurnoCaja {
 }
 
 export interface GastoCajaRow {
-  id: string
-  turno_id: string
-  concepto: string
+id: string
+  local_id?: string
+  turno_id: string | null
+  tipo: string | null
+  motivo?: string | null
+  concepto?: string | null
   monto: number
-  tipo: string
   registrado_por?: string | null
   created_at: string
 }

@@ -11,6 +11,7 @@ import {
 import type { Combo, MesaRow, Pedido, Producto, TurnoCaja } from '../../types/database'
 import { Download } from 'lucide-react'
 import { useInstallPrompt } from '../../hooks/useInstallPrompt'
+import type { GastoCajaItem } from '../../pages/CajaPOS'
 
 type MetodoPagoCaja = 'efectivo' | 'yape_plin' | 'tarjeta'
 type FiltroMesas = 'todas' | 'libres' | 'ocupadas'
@@ -22,6 +23,7 @@ interface Props {
   mesas: MesaRow[]
   pedidos: Pedido[]
   productos: Producto[]
+  gastos?: GastoCajaItem[]
   combos: Combo[]
   onActualizar: () => Promise<void> | void
   onCerrarTurno: () => Promise<void> | void
@@ -69,6 +71,7 @@ export default function CajaPosPanel({
   pedidos,
   productos,
   combos,
+  gastos = [],
   onActualizar,
   onCerrarTurno,
   onSalir,
@@ -93,6 +96,7 @@ export default function CajaPosPanel({
     () => mesasOrdenadas[0]?.id ?? ''
   )
   const [filtroMesas, setFiltroMesas] = useState<FiltroMesas>('todas')
+  const [tabHistorial, setTabHistorial] = useState<'cobros' | 'salidas'>('cobros')
   const [metodoPago, setMetodoPago] = useState<MetodoPagoCaja>('efectivo')
   const [montoRecibido, setMontoRecibido] = useState<string>('')
   const [cobrando, setCobrando] = useState(false)
@@ -711,37 +715,89 @@ export default function CajaPosPanel({
             </form>
 
             <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <History className="w-5 h-5 text-blue-600" />
                   <h2 className="font-bold text-slate-900">Historial del Turno</h2>
                 </div>
-                <span className="text-xs font-bold text-slate-500">
-                  {historialTurno.length} cobro(s)
-                </span>
+                <div className="flex rounded-xl bg-slate-100 p-0.5 text-[11px] font-bold">
+                  <button
+                    type="button"
+                    onClick={() => setTabHistorial('cobros')}
+                    className={`px-2.5 py-1 rounded-lg transition ${
+                      tabHistorial === 'cobros'
+                        ? 'bg-white text-slate-900 shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Cobros ({historialTurno.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTabHistorial('salidas')}
+                    className={`px-2.5 py-1 rounded-lg transition ${
+                      tabHistorial === 'salidas'
+                        ? 'bg-white text-amber-800 shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Salidas ({gastos.length})
+                  </button>
+                </div>
               </div>
 
-              {historialTurno.length === 0 ? (
+              {tabHistorial === 'cobros' ? (
+                historialTurno.length === 0 ? (
+                  <p className="text-xs text-slate-400 py-4 text-center bg-slate-50 rounded-xl border border-dashed border-slate-200">
+                    Aún no hay tickets cobrados en este turno.
+                  </p>
+                ) : (
+                  <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                    {historialTurno.map((p) => (
+                      <div
+                        key={p.id}
+                        className="flex items-center justify-between gap-2 text-xs bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-bold text-slate-900 truncate">
+                            {p.mesa_o_cliente || 'Mesa'} · #{p.id.slice(0, 6)}
+                          </p>
+                          <p className="text-[11px] text-slate-500 capitalize">
+                            {p.metodo_pago} · {p.origen}
+                          </p>
+                        </div>
+                        <span className="font-black text-emerald-700 shrink-0">
+                          S/ {Number(p.total || 0).toFixed(2)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )
+              ) : gastos.length === 0 ? (
                 <p className="text-xs text-slate-400 py-4 text-center bg-slate-50 rounded-xl border border-dashed border-slate-200">
-                  Aún no hay tickets cobrados en este turno.
+                  No hay gastos o salidas en este turno.
                 </p>
               ) : (
                 <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
-                  {historialTurno.map((p) => (
+                  {gastos.map((g) => (
                     <div
-                      key={p.id}
-                      className="flex items-center justify-between gap-2 text-xs bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5"
+                      key={g.id}
+                      className="flex items-center justify-between gap-2 text-xs bg-amber-50/50 border border-amber-200/80 rounded-xl px-3 py-2.5"
                     >
                       <div className="min-w-0">
                         <p className="font-bold text-slate-900 truncate">
-                          {p.mesa_o_cliente || 'Mesa'} · #{p.id.slice(0, 6)}
+                          {g.motivo || g.concepto || 'Salida sin detalle'}
                         </p>
-                        <p className="text-[11px] text-slate-500 capitalize">
-                          {p.metodo_pago} · {p.origen}
+                        <p className="text-[11px] text-slate-500">
+                          {g.tipo || 'Gasto'} ·{' '}
+                          {new Date(g.created_at).toLocaleTimeString('es-PE', {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
                         </p>
                       </div>
-                      <span className="font-black text-emerald-700 shrink-0">
-                        S/ {Number(p.total || 0).toFixed(2)}
+                      <span className="font-black text-amber-700 shrink-0">
+                        - S/ {Number(g.monto || 0).toFixed(2)}
                       </span>
                     </div>
                   ))}

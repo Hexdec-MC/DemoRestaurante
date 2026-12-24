@@ -16,6 +16,17 @@ function mapMetodoPagoDb(metodo: MetodoPagoCaja): 'efectivo' | 'yape' | 'plin' {
   return 'yape'
 }
 
+  export interface GastoCajaItem {
+  id: string
+  turno_id: string | null
+  tipo: string | null
+  motivo: string | null
+  concepto?: string | null
+  monto: number
+  registrado_por?: string | null
+  created_at: string
+}
+
 export default function CajaPOS({ onSalir, onNotify }: Props) {
   const { local } = useTenant()
   const localId = local?.id ?? ''
@@ -25,6 +36,8 @@ export default function CajaPOS({ onSalir, onNotify }: Props) {
   const [pedidos, setPedidos] = useState<Pedido[]>([])
   const [productos, setProductos] = useState<Producto[]>([])
   const [combos, setCombos] = useState<Combo[]>([])
+
+  const [gastosTurno, setGastosTurno] = useState<GastoCajaItem[]>([])
   const [cargando, setCargando] = useState(true)
   const [cajeroLabel, setCajeroLabel] = useState('Caja')
 
@@ -83,6 +96,20 @@ export default function CajaPOS({ onSalir, onNotify }: Props) {
       }
       setTurno((turnoRes.data as TurnoCaja) ?? null)
 
+      const turnoActualId = (turnoRes.data as TurnoCaja | null)?.id ?? null
+      if (turnoActualId) {
+        const gastosRes = await supabase
+          .from('gastos_caja')
+          .select('id, turno_id, tipo, motivo, concepto, monto, registrado_por, created_at')
+          .eq('local_id', localId)
+          .eq('turno_id', turnoActualId)
+          .order('created_at', { ascending: false })
+
+        setGastosTurno((gastosRes.data as GastoCajaItem[]) ?? [])
+      } else {
+        setGastosTurno([])
+      }
+
       if (mesasRes.data) setMesas(mesasRes.data as MesaRow[])
       if (pedidosRes.data) setPedidos(pedidosRes.data as Pedido[])
       if (productosRes.data) setProductos(productosRes.data as Producto[])
@@ -92,7 +119,9 @@ export default function CajaPOS({ onSalir, onNotify }: Props) {
       if (cajeroSession) {
         setCajeroLabel(`Cajero: ${cajeroSession}`)
       }
-    } finally {
+    }
+    
+    finally {
       setCargando(false)
     }
   }, [localId, notify])
@@ -383,6 +412,7 @@ export default function CajaPOS({ onSalir, onNotify }: Props) {
       pedidos={pedidos}
       productos={productos}
       combos={combos}
+      gastos={gastosTurno}
       onActualizar={cargarTodo}
       onCerrarTurno={handleCerrarTurno}
       onSalir={handleSalir}

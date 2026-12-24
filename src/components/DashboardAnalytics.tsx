@@ -69,14 +69,14 @@ export default function DashboardAnalytics({
     })
   }, [gastos, corteFecha])
 
-  const totalIngresos = useMemo(
-    () => pedidosCobrados.reduce((acc, p) => acc + Number(p.total || 0), 0),
-    [pedidosCobrados]
-  )
-
   const totalGastos = useMemo(
     () => gastosFiltrados.reduce((acc, g) => acc + Number(g.monto || 0), 0),
     [gastosFiltrados]
+  )
+
+  const totalIngresos = useMemo(
+    () => pedidosCobrados.reduce((acc, p) => acc + Number(p.total || 0), 0),
+    [pedidosCobrados]
   )
 
   const totalEfectivo = useMemo(
@@ -128,7 +128,6 @@ export default function DashboardAnalytics({
   const pctDigital =
     totalIngresos > 0 ? Math.round((totalDigital / totalIngresos) * 100) : 0
 
-  // Agrupación por fecha para Tendencia y Origen
   const seriesPorDia = useMemo(() => {
     const mapa = new Map<
       string,
@@ -153,7 +152,6 @@ export default function DashboardAnalytics({
     [seriesPorDia]
   )
 
-  // Top 5 platos prorrateando ítems de combo con precio 0
   const topPlatos = useMemo(() => {
     const mapa = new Map<string, { nombre: string; unidades: number; ingreso: number }>()
 
@@ -188,9 +186,10 @@ export default function DashboardAnalytics({
   const reyPlato = topPlatos[0]?.nombre ?? 'Sin ventas'
 
   const exportarCsv = () => {
-    const filas = [
-      ['id', 'fecha', 'mesa_o_cliente', 'origen', 'metodo_pago', 'turno_id', 'total'],
+    const filasVentas = [
+      ['tipo_registro', 'id', 'fecha', 'detalle', 'origen_o_tipo', 'metodo_o_actor', 'turno_id', 'monto'],
       ...pedidosCobrados.map((p) => [
+        'venta',
         p.id,
         p.created_at || '',
         `"${(p.mesa_o_cliente || '').replace(/"/g, '""')}"`,
@@ -199,20 +198,29 @@ export default function DashboardAnalytics({
         p.turno_id || '',
         Number(p.total || 0).toFixed(2),
       ]),
+      ...gastosFiltrados.map((g) => [
+        'gasto',
+        g.id,
+        g.created_at || '',
+        `"${(g.motivo || g.concepto || '').replace(/"/g, '""')}"`,
+        g.tipo || 'Gasto',
+        g.registrado_por || 'Caja',
+        g.turno_id || '',
+        (-Math.abs(Number(g.monto || 0))).toFixed(2),
+      ]),
     ]
-    const csv = filas.map((r) => r.join(',')).join('\n')
+    const csv = filasVentas.map((r) => r.join(',')).join('\n')
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
-    link.download = `ventas-${nombreSeguro.toLowerCase().replace(/\s+/g, '-')}.csv`
+    link.download = `ventas-y-gastos-${nombreSeguro.toLowerCase().replace(/\s+/g, '-')}.csv`
     link.click()
     URL.revokeObjectURL(url)
   }
 
   return (
     <div className="space-y-6">
-      {/* Encabezado de analítica */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-base font-extrabold text-slate-900">
@@ -309,8 +317,8 @@ export default function DashboardAnalytics({
             S/ {totalGastos.toFixed(2)}
           </p>
           <div className="flex items-center justify-between text-xs text-blue-600 font-semibold bg-blue-50/60 px-3 py-1.5 rounded-xl">
-            <span>{pedidosCobrados.length} tickets registrados</span>
-            <span>{porcentajeMeta}%</span>
+            <span>{gastosFiltrados.length} salida(s)</span>
+            <span>{pedidosCobrados.length} cobros</span>
           </div>
         </div>
 
@@ -512,6 +520,69 @@ export default function DashboardAnalytics({
             </div>
           )}
         </div>
+      </section>
+
+      {/* Historial de gastos a ancho completo */}
+      <section className="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="font-bold text-slate-900">Historial de Gastos y Salidas</h2>
+            <p className="text-xs text-slate-500">
+              {gastosFiltrados.length} registro(s) en el periodo seleccionado
+            </p>
+          </div>
+          <span className="px-3 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-xs font-black">
+            Total: S/ {totalGastos.toFixed(2)}
+          </span>
+        </div>
+
+        {gastosFiltrados.length === 0 ? (
+          <p className="text-xs text-slate-400 py-6 text-center bg-slate-50 rounded-xl border border-dashed border-slate-200">
+            No hay gastos registrados en este periodo.
+          </p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 text-slate-500 uppercase tracking-wide text-[11px]">
+                  <th className="py-2 pr-3">Fecha</th>
+                  <th className="py-2 pr-3">Tipo</th>
+                  <th className="py-2 pr-3">Motivo</th>
+                  <th className="py-2 pr-3">Registrado por</th>
+                  <th className="py-2 text-right">Monto</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {gastosFiltrados.map((g) => (
+                  <tr key={g.id} className="hover:bg-slate-50/70">
+                    <td className="py-2.5 pr-3 text-slate-600 whitespace-nowrap">
+                      {new Date(g.created_at).toLocaleString('es-PE', {
+                        day: '2-digit',
+                        month: 'short',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </td>
+                    <td className="py-2.5 pr-3">
+                      <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 font-semibold">
+                        {g.tipo || 'Gasto'}
+                      </span>
+                    </td>
+                    <td className="py-2.5 pr-3 font-semibold text-slate-900">
+                      {g.motivo || g.concepto || 'Sin detalle'}
+                    </td>
+                    <td className="py-2.5 pr-3 text-slate-500">
+                      {g.registrado_por || 'Caja'}
+                    </td>
+                    <td className="py-2.5 text-right font-black text-amber-700 whitespace-nowrap">
+                      - S/ {Number(g.monto || 0).toFixed(2)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
     </div>
   )

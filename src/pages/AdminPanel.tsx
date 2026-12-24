@@ -83,7 +83,7 @@ export default function AdminPanel() {
       void cargarTodo()
     }
   }, [local?.id, cargarTodo])
-
+  
   const turnoAbierto = useMemo(
     () => turnos.find((t) => t.estado === 'abierto') ?? null,
     [turnos]
