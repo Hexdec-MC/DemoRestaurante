@@ -274,12 +274,19 @@ export default function CajaPOS({ onSalir, onNotify }: Props) {
       return
     }
 
+    const motivoLimpio = concepto.trim()
+    if (!motivoLimpio) {
+      notify('Ingresa un concepto para la salida.', 'error')
+      return
+    }
+
     const { error } = await supabase.from('gastos_caja').insert({
       local_id: localId,
       turno_id: turno.id,
       tipo,
-      concepto,
+      motivo: motivoLimpio,
       monto,
+      registrado_por: cajeroLabel,
     })
 
     if (error) {
@@ -288,21 +295,24 @@ export default function CajaPOS({ onSalir, onNotify }: Props) {
     }
 
     const nuevoTotalGastos = Number(turno.total_gastos || 0) + monto
+    const efectivoActual = Number(
+      turnoSincronizado?.efectivo_sistema ?? turno.efectivo_sistema ?? 0
+    )
+
     const { error: turnoError } = await supabase
       .from('turnos_caja')
       .update({
         total_gastos: nuevoTotalGastos,
-        efectivo_sistema: Math.max(
-          0,
-          Number(turnoSincronizado?.efectivo_sistema ?? turno.efectivo_sistema ?? 0) -
-            monto
-        ),
+        efectivo_sistema: Math.max(0, efectivoActual - monto),
       })
       .eq('id', turno.id)
       .eq('local_id', localId)
 
     if (turnoError) {
-      notify('Salida registrada, pero falló actualizar turno: ' + turnoError.message, 'error')
+      notify(
+        'Salida registrada, pero falló actualizar turno: ' + turnoError.message,
+        'error'
+      )
     }
 
     notify('Salida registrada.')
