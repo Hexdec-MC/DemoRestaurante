@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { useTenant } from '../context/TenantContext'
 import CajaPosPanel from '../components/caja/CajaPosPanel'
-import type { Combo, MesaRow, Pedido, Producto, TurnoCaja } from '../types/database'
+import type { Combo, GastoCajaRow, MesaRow, Pedido, Producto, TurnoCaja } from '../types/database'
 
 type MetodoPagoCaja = 'efectivo' | 'yape_plin' | 'tarjeta'
 
@@ -16,30 +16,20 @@ function mapMetodoPagoDb(metodo: MetodoPagoCaja): 'efectivo' | 'yape' | 'plin' {
   return 'yape'
 }
 
-  export interface GastoCajaItem {
-  id: string
-  turno_id: string | null
-  tipo: string | null
-  motivo: string | null
-  concepto?: string | null
-  monto: number
-  registrado_por?: string | null
-  created_at: string
-}
-
 export default function CajaPOS({ onSalir, onNotify }: Props) {
   const { local } = useTenant()
   const localId = local?.id ?? ''
 
-  const [turno, setTurno] = useState<TurnoCaja | null>(null)
+  const [turnoAbierto, setTurnoAbierto] = useState<TurnoCaja | null>(null)
+  const [ultimoTurno, setUltimoTurno] = useState<TurnoCaja | null>(null)
+  const [gastosTurno, setGastosTurno] = useState<GastoCajaRow[]>([])
   const [mesas, setMesas] = useState<MesaRow[]>([])
   const [pedidos, setPedidos] = useState<Pedido[]>([])
   const [productos, setProductos] = useState<Producto[]>([])
   const [combos, setCombos] = useState<Combo[]>([])
-
-  const [gastosTurno, setGastosTurno] = useState<GastoCajaItem[]>([])
   const [cargando, setCargando] = useState(true)
   const [cajeroLabel, setCajeroLabel] = useState('Caja')
+  const [horaIngreso, setHoraIngreso] = useState<string | null>(null)
 
   const notify = useCallback(
     (text: string, type: 'success' | 'error' = 'success') => {
@@ -60,12 +50,26 @@ export default function CajaPOS({ onSalir, onNotify }: Props) {
 
     setCargando(true)
     try {
-      const [turnoRes, mesasRes, pedidosRes, productosRes, combosRes] = await Promise.all([
+      const [
+        turnoAbiertoRes,
+        ultimoTurnoRes,
+        mesasRes,
+        pedidosRes,
+        productosRes,
+        combosRes,
+      ] = await Promise.all([
         supabase
           .from('turnos_caja')
           .select('*')
           .eq('local_id', localId)
           .eq('estado', 'abierto')
+          .order('fecha_apertura', { ascending: false })
+          .limit(1)
+          .maybeSingle(),
+        supabase
+          .from('turnos_caja')
+          .select('*')
+          .eq('local_id', localId)
           .order('fecha_apertura', { ascending: false })
           .limit(1)
           .maybeSingle(),
@@ -91,21 +95,26 @@ export default function CajaPOS({ onSalir, onNotify }: Props) {
           .order('nombre', { ascending: true }),
       ])
 
-      if (turnoRes.error) {
-        notify('Error al cargar turno: ' + turnoRes.error.message, 'error')
+      if (turnoAbiertoRes.error) {
+        notify('Error al cargar turno: ' + turnoAbiertoRes.error.message, 'error')
       }
-      setTurno((turnoRes.data as TurnoCaja) ?? null)
 
-      const turnoActualId = (turnoRes.data as TurnoCaja | null)?.id ?? null
-      if (turnoActualId) {
-        const gastosRes = await supabase
+      const abierto = (turnoAbiertoRes.data as TurnoCaja | null) ?? null
+      const ultimo = (ultimoTurnoRes.data as TurnoCaja | null) ?? abierto
+
+      setTurnoAbierto(abierto)
+      setUltimoTurno(ultimo)
+
+      const turnoReferenciaId = abierto?.id ?? ultimo?.id ?? null
+      if (turnoReferenciaId) {
+        const { data: gastosData } = await supabase
           .from('gastos_caja')
-          .select('id, turno_id, tipo, motivo, concepto, monto, registrado_por, created_at')
+          .select('*')
           .eq('local_id', localId)
-          .eq('turno_id', turnoActualId)
+          .eq('turno_id', turnoReferenciaId)
           .order('created_at', { ascending: false })
 
-        setGastosTurno((gastosRes.data as GastoCajaItem[]) ?? [])
+        setGastosTurno((gastosData as GastoCajaRow[]) ?? [])
       } else {
         setGastosTurno([])
       }
@@ -119,9 +128,14 @@ export default function CajaPOS({ onSalir, onNotify }: Props) {
       if (cajeroSession) {
         setCajeroLabel(`Cajero: ${cajeroSession}`)
       }
-    }
-    
-    finally {
+
+      let ingresoGuardado = sessionStorage.getItem('caja_hora_ingreso')
+      if (!ingresoGuardado) {
+        ingresoGuardado = new Date().toISOString()
+        sessionStorage.setItem('caja_hora_ingreso', ingresoGuardado)
+      }
+      setHoraIngreso(ingresoGuardado)
+    } finally {
       setCargando(false)
     }
   }, [localId, notify])
@@ -130,20 +144,23 @@ export default function CajaPOS({ onSalir, onNotify }: Props) {
     void cargarTodo()
   }, [cargarTodo])
 
-  const pedidosTurnoCobrados = useMemo(() => {
-    if (!turno?.id) return []
-    return pedidos.filter((p) => p.estado === 'cobrado' && p.turno_id === turno.id)
-  }, [pedidos, turno?.id])
+  const turnoBase = turnoAbierto ?? ultimoTurno
 
-  const ventasCalculadasTurno = useMemo(
-    () => pedidosTurnoCobrados.reduce((acc, p) => acc + Number(p.total || 0), 0),
-    [pedidosTurnoCobrados]
-  )
+  const pedidosTurnoCobrados = useMemo(() => {
+    if (!turnoBase?.id) return []
+    return pedidos.filter((p) => p.estado === 'cobrado' && p.turno_id === turnoBase.id)
+  }, [pedidos, turnoBase?.id])
+
+  const totalGastosTurno = useMemo(() => {
+    if (gastosTurno.length > 0) {
+      return gastosTurno.reduce((acc, g) => acc + Number(g.monto || 0), 0)
+    }
+    return Number(turnoBase?.total_gastos || 0)
+  }, [gastosTurno, turnoBase?.total_gastos])
 
   const turnoSincronizado = useMemo<TurnoCaja | null>(() => {
-    if (!turno) return null
-    const montoInicial = Number(turno.monto_inicial || 0)
-    const totalGastos = Number(turno.total_gastos || 0)
+    if (!turnoBase) return null
+    const montoInicial = Number(turnoBase.monto_inicial || 0)
     const efectivoCobrado = pedidosTurnoCobrados
       .filter((p) => p.metodo_pago === 'efectivo')
       .reduce((acc, p) => acc + Number(p.total || 0), 0)
@@ -153,24 +170,66 @@ export default function CajaPOS({ onSalir, onNotify }: Props) {
 
     const ventasFinales =
       pedidosTurnoCobrados.length > 0
-        ? ventasCalculadasTurno
-        : Number(turno.total_ventas || 0)
+        ? efectivoCobrado + digitalCobrado
+        : Number(turnoBase.total_ventas || 0)
 
+    const efectivoCalculado = Math.max(0, montoInicial + efectivoCobrado - totalGastosTurno)
     const efectivoFinal =
-      pedidosTurnoCobrados.length > 0
-        ? Math.max(0, montoInicial + efectivoCobrado - totalGastos)
-        : Number(turno.efectivo_sistema ?? montoInicial)
+      turnoBase.estado === 'abierto'
+        ? efectivoCalculado
+        : Number(turnoBase.efectivo_sistema ?? efectivoCalculado)
 
     return {
-      ...turno,
+      ...turnoBase,
+      total_gastos: totalGastosTurno,
       total_ventas: ventasFinales,
       total_yape_plin:
         pedidosTurnoCobrados.length > 0
           ? digitalCobrado
-          : Number(turno.total_yape_plin || 0),
+          : Number(turnoBase.total_yape_plin || 0),
       efectivo_sistema: efectivoFinal,
     }
-  }, [turno, pedidosTurnoCobrados, ventasCalculadasTurno])
+  }, [turnoBase, pedidosTurnoCobrados, totalGastosTurno])
+
+  const handleAbrirTurno = async (montoInicialInput: number) => {
+    if (!localId) return
+    if (turnoAbierto) {
+      notify('Ya existe un turno abierto.', 'error')
+      return
+    }
+
+    const montoInicial = Math.max(0, Number(montoInicialInput || 0))
+    const { data, error } = await supabase
+      .from('turnos_caja')
+      .insert({
+        local_id: localId,
+        estado: 'abierto',
+        fecha_apertura: new Date().toISOString(),
+        monto_inicial: montoInicial,
+        efectivo_sistema: montoInicial,
+        total_ventas: 0,
+        total_gastos: 0,
+        total_yape_plin: 0,
+      })
+      .select('*')
+      .single()
+
+    if (error) {
+      notify('No se pudo abrir el turno: ' + error.message, 'error')
+      return
+    }
+
+    await supabase.from('auditoria_caja').insert({
+      local_id: localId,
+      turno_id: (data as TurnoCaja).id,
+      actor: cajeroLabel,
+      accion: 'apertura_turno',
+      detalle: `Turno abierto con monto inicial S/ ${montoInicial.toFixed(2)}`,
+    })
+
+    notify(`Turno abierto con S/ ${montoInicial.toFixed(2)}.`)
+    await cargarTodo()
+  }
 
   const handleCobrarMesa = async ({
     pedidosMesa,
@@ -188,9 +247,14 @@ export default function CajaPOS({ onSalir, onNotify }: Props) {
   }) => {
     if (!localId || pedidosMesa.length === 0) return
 
+    const turnoIdActual = turnoAbierto?.id ?? null
+    if (!turnoIdActual) {
+      notify('Abre un turno de caja antes de cobrar mesas.', 'error')
+      return
+    }
+
     const ids = pedidosMesa.map((p) => p.id)
     const metodoDb = mapMetodoPagoDb(metodoPago)
-    const turnoIdActual = turno?.id ?? null
 
     const { error } = await supabase
       .from('pedidos')
@@ -207,43 +271,44 @@ export default function CajaPOS({ onSalir, onNotify }: Props) {
       return
     }
 
-    if (turnoIdActual && turno) {
-      const { data: cobradosTurno, error: cobradosError } = await supabase
-        .from('pedidos')
-        .select('total, metodo_pago')
+    const { data: cobradosTurno, error: cobradosError } = await supabase
+      .from('pedidos')
+      .select('total, metodo_pago')
+      .eq('local_id', localId)
+      .eq('turno_id', turnoIdActual)
+      .eq('estado', 'cobrado')
+
+    if (!cobradosError && cobradosTurno && turnoAbierto) {
+      const totalVentasCobrado = cobradosTurno.reduce(
+        (acc, p) => acc + Number(p.total || 0),
+        0
+      )
+      const totalEfectivoCobrado = cobradosTurno
+        .filter((p) => p.metodo_pago === 'efectivo')
+        .reduce((acc, p) => acc + Number(p.total || 0), 0)
+
+      const efectivoSistemaReal = Math.max(
+        0,
+        Number(turnoAbierto.monto_inicial || 0) +
+          totalEfectivoCobrado -
+          totalGastosTurno
+      )
+
+      const { error: turnoError } = await supabase
+        .from('turnos_caja')
+        .update({
+          total_ventas: totalVentasCobrado,
+          efectivo_sistema: efectivoSistemaReal,
+        })
+        .eq('id', turnoIdActual)
         .eq('local_id', localId)
-        .eq('turno_id', turnoIdActual)
-        .eq('estado', 'cobrado')
 
-      if (!cobradosError && cobradosTurno) {
-        const totalEfectivoCobrado = cobradosTurno
-          .filter((p) => p.metodo_pago === 'efectivo')
-          .reduce((acc, p) => acc + Number(p.total || 0), 0)
-
-        const efectivoSistemaReal = Math.max(
-          0,
-          Number(turno.monto_inicial || 0) +
-            totalEfectivoCobrado -
-            Number(turno.total_gastos || 0)
+      if (turnoError) {
+        notify(
+          'Mesa cobrada, pero no se pudo actualizar el turno: ' + turnoError.message,
+          'error'
         )
-
-        const { error: turnoError } = await supabase
-          .from('turnos_caja')
-          .update({
-            efectivo_sistema: efectivoSistemaReal,
-          })
-          .eq('id', turnoIdActual)
-          .eq('local_id', localId)
-
-        if (turnoError) {
-          notify(
-            'Mesa cobrada, pero no se pudo actualizar el turno: ' + turnoError.message,
-            'error'
-          )
-        }
       }
-    } else if (!turnoIdActual) {
-      notify('Mesa cobrada sin turno abierto (turno_id quedó vacío).', 'error')
     }
 
     const detalleVuelto =
@@ -277,7 +342,7 @@ export default function CajaPOS({ onSalir, onNotify }: Props) {
       metodo_pago: 'pendiente',
       origen: 'caja',
       estado: 'pendiente',
-      turno_id: turno?.id ?? null,
+      turno_id: turnoAbierto?.id ?? null,
     })
 
     if (error) {
@@ -298,7 +363,7 @@ export default function CajaPOS({ onSalir, onNotify }: Props) {
     concepto: string
     monto: number
   }) => {
-    if (!localId || !turno?.id) {
+    if (!localId || !turnoAbierto?.id) {
       notify('No hay un turno de caja abierto.', 'error')
       return
     }
@@ -311,9 +376,10 @@ export default function CajaPOS({ onSalir, onNotify }: Props) {
 
     const { error } = await supabase.from('gastos_caja').insert({
       local_id: localId,
-      turno_id: turno.id,
+      turno_id: turnoAbierto.id,
       tipo,
       motivo: motivoLimpio,
+      concepto: motivoLimpio,
       monto,
       registrado_por: cajeroLabel,
     })
@@ -323,10 +389,8 @@ export default function CajaPOS({ onSalir, onNotify }: Props) {
       return
     }
 
-    const nuevoTotalGastos = Number(turno.total_gastos || 0) + monto
-    const efectivoActual = Number(
-      turnoSincronizado?.efectivo_sistema ?? turno.efectivo_sistema ?? 0
-    )
+    const nuevoTotalGastos = totalGastosTurno + monto
+    const efectivoActual = Number(turnoSincronizado?.efectivo_sistema ?? 0)
 
     const { error: turnoError } = await supabase
       .from('turnos_caja')
@@ -334,26 +398,36 @@ export default function CajaPOS({ onSalir, onNotify }: Props) {
         total_gastos: nuevoTotalGastos,
         efectivo_sistema: Math.max(0, efectivoActual - monto),
       })
-      .eq('id', turno.id)
+      .eq('id', turnoAbierto.id)
       .eq('local_id', localId)
 
     if (turnoError) {
-      notify(
-        'Salida registrada, pero falló actualizar turno: ' + turnoError.message,
-        'error'
-      )
+      notify('Salida registrada, pero falló actualizar turno: ' + turnoError.message, 'error')
     }
 
     notify('Salida registrada.')
     await cargarTodo()
   }
 
-  const handleCerrarTurno = async () => {
-    if (!turno?.id || !localId) return
+  const handleSalir = async () => {
+    try {
+      sessionStorage.removeItem('caja_usuario')
+      sessionStorage.removeItem('caja_token')
+      sessionStorage.removeItem('caja_hora_ingreso')
+      if (onSalir) {
+        await onSalir()
+        return
+      }
+      await supabase.auth.signOut()
+    } finally {
+      window.location.assign('/caja/acceso')
+    }
+  }
 
-    const esperado = Number(
-      turnoSincronizado?.efectivo_sistema ?? turno.efectivo_sistema ?? 0
-    )
+  const handleCerrarTurno = async () => {
+    if (!turnoAbierto?.id || !localId) return
+
+    const esperado = Number(turnoSincronizado?.efectivo_sistema ?? 0)
     const digitalTurno = Number(turnoSincronizado?.total_yape_plin ?? 0)
 
     const { error } = await supabase
@@ -365,8 +439,9 @@ export default function CajaPOS({ onSalir, onNotify }: Props) {
         efectivo_calculado: esperado,
         efectivo_declarado: esperado,
         total_yape_plin: digitalTurno,
+        total_gastos: totalGastosTurno,
       })
-      .eq('id', turno.id)
+      .eq('id', turnoAbierto.id)
       .eq('local_id', localId)
 
     if (error) {
@@ -376,23 +451,14 @@ export default function CajaPOS({ onSalir, onNotify }: Props) {
 
     await supabase.from('auditoria_caja').insert({
       local_id: localId,
-      turno_id: turno.id,
+      turno_id: turnoAbierto.id,
       actor: cajeroLabel,
       accion: 'cierre_turno',
       detalle: `Cierre confirmado con efectivo S/ ${esperado.toFixed(2)} y digital S/ ${digitalTurno.toFixed(2)}`,
     })
 
-    notify('Turno cerrado correctamente.')
-    await cargarTodo()
-  }
-
-  const handleSalir = async () => {
-    if (onSalir) {
-      await onSalir()
-      return
-    }
-    sessionStorage.removeItem('caja_usuario')
-    await supabase.auth.signOut()
+    notify('Turno cerrado. Cerrando sesión de caja...')
+    await handleSalir()
   }
 
   if (cargando && mesas.length === 0) {
@@ -407,13 +473,17 @@ export default function CajaPOS({ onSalir, onNotify }: Props) {
     <CajaPosPanel
       nombreLocal={local?.nombre || 'Restaurante'}
       cajeroLabel={cajeroLabel}
+      horaIngreso={horaIngreso}
       turno={turnoSincronizado}
+      turnoAbierto={turnoAbierto}
+      ultimoTurno={ultimoTurno}
+      gastos={gastosTurno}
       mesas={mesas}
       pedidos={pedidos}
       productos={productos}
       combos={combos}
-      gastos={gastosTurno}
       onActualizar={cargarTodo}
+      onAbrirTurno={handleAbrirTurno}
       onCerrarTurno={handleCerrarTurno}
       onSalir={handleSalir}
       onCobrarMesa={handleCobrarMesa}

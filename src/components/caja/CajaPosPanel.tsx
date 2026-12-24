@@ -1,17 +1,25 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
   Banknote,
+  Clock,
   CreditCard,
+  Download,
   History,
+  LockOpen,
   Receipt,
   RefreshCw,
   Smartphone,
   Wallet,
 } from 'lucide-react'
-import type { Combo, MesaRow, Pedido, Producto, TurnoCaja } from '../../types/database'
-import { Download } from 'lucide-react'
+import type {
+  Combo,
+  GastoCajaRow,
+  MesaRow,
+  Pedido,
+  Producto,
+  TurnoCaja,
+} from '../../types/database'
 import { useInstallPrompt } from '../../hooks/useInstallPrompt'
-import type { GastoCajaItem } from '../../pages/CajaPOS'
 
 type MetodoPagoCaja = 'efectivo' | 'yape_plin' | 'tarjeta'
 type FiltroMesas = 'todas' | 'libres' | 'ocupadas'
@@ -19,13 +27,17 @@ type FiltroMesas = 'todas' | 'libres' | 'ocupadas'
 interface Props {
   nombreLocal: string
   cajeroLabel: string
+  horaIngreso?: string | null
   turno: TurnoCaja | null
+  turnoAbierto?: TurnoCaja | null
+  ultimoTurno?: TurnoCaja | null
   mesas: MesaRow[]
   pedidos: Pedido[]
   productos: Producto[]
-  gastos?: GastoCajaItem[]
+  gastos?: GastoCajaRow[]
   combos: Combo[]
   onActualizar: () => Promise<void> | void
+  onAbrirTurno?: (montoInicial: number) => Promise<void> | void
   onCerrarTurno: () => Promise<void> | void
   onSalir: () => Promise<void> | void
   onCobrarMesa: (params: {
@@ -63,16 +75,27 @@ function perteneceAMesa(pedido: Pedido, mesa: MesaRow): boolean {
   )
 }
 
+function formatearHora(iso?: string | null): string {
+  if (!iso) return '--:--'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return '--:--'
+  return d.toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })
+}
+
 export default function CajaPosPanel({
   nombreLocal,
   cajeroLabel,
+  horaIngreso = null,
   turno,
+  turnoAbierto = null,
+  ultimoTurno = null,
   mesas,
   pedidos,
   productos,
   combos,
   gastos = [],
   onActualizar,
+  onAbrirTurno,
   onCerrarTurno,
   onSalir,
   onCobrarMesa,
@@ -80,7 +103,8 @@ export default function CajaPosPanel({
   onRegistrarGasto,
   onNotify,
 }: Props) {
-    const { puedeInstalar, instalar } = useInstallPrompt()
+  const { puedeInstalar, instalar } = useInstallPrompt()
+
   const mesasOrdenadas = useMemo(() => {
     if (mesas.length > 0) {
       return [...mesas].sort((a, b) => a.numero - b.numero)
@@ -105,11 +129,17 @@ export default function CajaPosPanel({
   const [modalCierreAbierto, setModalCierreAbierto] = useState(false)
   const [cerrandoTurno, setCerrandoTurno] = useState(false)
 
+  // Apertura rápida cuando no hay turno abierto
+  const [montoAperturaInput, setMontoAperturaInput] = useState<string>('0')
+  const [abriendoTurno, setAbriendoTurno] = useState(false)
+
   // Formulario de gastos / salidas
   const [tipoGasto, setTipoGasto] = useState('Gasto menor')
   const [conceptoGasto, setConceptoGasto] = useState('')
   const [montoGasto, setMontoGasto] = useState('')
   const [guardandoGasto, setGuardandoGasto] = useState(false)
+
+  const turnoReferencia = turnoAbierto ?? turno ?? ultimoTurno
 
   useEffect(() => {
     if (mesasOrdenadas.length === 0) return
@@ -131,9 +161,10 @@ export default function CajaPosPanel({
   )
 
   const historialTurno = useMemo(() => {
-    if (!turno?.id) return []
-    return pedidos.filter((p) => p.estado === 'cobrado' && p.turno_id === turno.id)
-  }, [pedidos, turno?.id])
+    const turnoId = turnoReferencia?.id
+    if (!turnoId) return []
+    return pedidos.filter((p) => p.estado === 'cobrado' && p.turno_id === turnoId)
+  }, [pedidos, turnoReferencia?.id])
 
   const resumenPorMesa = useMemo(() => {
     const map = new Map<string, Pedido[]>()
@@ -172,6 +203,7 @@ export default function CajaPosPanel({
     metodoPago === 'efectivo' ? Math.max(0, diferenciaEfectivo) : null
   const puedeCobrar =
     Boolean(mesaActual) &&
+    Boolean(turnoAbierto) &&
     totalCuenta > 0 &&
     !cobrando &&
     (metodoPago !== 'efectivo' || recibidoNum >= totalCuenta)
@@ -187,6 +219,23 @@ export default function CajaPosPanel({
       await onActualizar()
     } finally {
       setActualizando(false)
+    }
+  }
+
+  const handleAbrirSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!onAbrirTurno) return
+    const monto = Number(montoAperturaInput)
+    if (Number.isNaN(monto) || monto < 0) {
+      onNotify?.('Ingresa un monto inicial válido.', 'error')
+      return
+    }
+    setAbriendoTurno(true)
+    try {
+      await onAbrirTurno(monto)
+      setMontoAperturaInput('0')
+    } finally {
+      setAbriendoTurno(false)
     }
   }
 
@@ -225,6 +274,10 @@ export default function CajaPosPanel({
 
   const handleGastoSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (!turnoAbierto) {
+      onNotify?.('Abre un turno de caja antes de registrar salidas.', 'error')
+      return
+    }
     const monto = Number(montoGasto)
     if (!conceptoGasto.trim() || !monto || monto <= 0) {
       onNotify?.('Ingresa concepto y monto válido.', 'error')
@@ -264,56 +317,126 @@ export default function CajaPosPanel({
   return (
     <div className="min-h-screen w-full bg-[#F4F6F9] text-slate-900 pb-14">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
-        {/* Header */}
-        <header className="bg-white border border-slate-200 rounded-2xl px-5 py-4 flex flex-wrap items-center justify-between gap-3 shadow-xs">
-          <div className="flex items-center gap-3 min-w-0">
-            
-            <span className="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
-              <Wallet className="w-5 h-5" />
-            </span>
-            <div className="min-w-0">
-              <h1 className="font-extrabold text-lg text-slate-900 truncate">
-                Caja POS · {nombreLocal}
-              </h1>
-              <p className="text-xs text-slate-500 truncate">{cajeroLabel}</p>
+        {/* Header + trazabilidad de turno */}
+        <header className="bg-white border border-slate-200 rounded-2xl px-5 py-4 space-y-3 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <span className="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
+                <Wallet className="w-5 h-5" />
+              </span>
+              <div className="min-w-0">
+                <h1 className="font-extrabold text-lg text-slate-900 truncate">
+                  Caja POS · {nombreLocal}
+                </h1>
+                <p className="text-xs text-slate-500 flex flex-wrap items-center gap-2">
+                  <span className="truncate">{cajeroLabel}</span>
+                  {horaIngreso && (
+                    <span className="inline-flex items-center gap-1">
+                      <Clock className="w-3 h-3" /> Ingreso: {formatearHora(horaIngreso)}
+                    </span>
+                  )}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {puedeInstalar && (
+                <button
+                  type="button"
+                  onClick={() => void instalar()}
+                  className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5"
+                >
+                  <Download className="w-4 h-4" />
+                  Instalar App
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void handleActualizar()}
+                disabled={actualizando}
+                className="px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 flex items-center gap-1.5"
+              >
+                <RefreshCw className={`w-4 h-4 ${actualizando ? 'animate-spin' : ''}`} />
+                Actualizar
+              </button>
+              <button
+                type="button"
+                disabled={!turnoAbierto}
+                onClick={() => setModalCierreAbierto(true)}
+                className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-45 text-white text-xs font-bold"
+              >
+                Cerrar Turno
+              </button>
+              <button
+                type="button"
+                onClick={() => void onSalir()}
+                className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold"
+              >
+                Salir
+              </button>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {puedeInstalar && (
-            <button
-                type="button"
-                onClick={() => void instalar()}
-                className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5"
-            >
-                <Download className="w-4 h-4" />
-                Instalar App
-            </button>
+          <div
+            className={`rounded-xl px-4 py-3 border flex flex-wrap items-center justify-between gap-3 text-xs ${
+              turnoAbierto
+                ? 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
+                : 'bg-amber-50/80 border-amber-200 text-amber-950'
+            }`}
+          >
+            <div className="space-y-0.5">
+              <div className="flex flex-wrap items-center gap-2 font-bold">
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[11px] uppercase ${
+                    turnoAbierto
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-amber-600 text-white'
+                  }`}
+                >
+                  {turnoAbierto ? 'Turno abierto' : 'Turno cerrado'}
+                </span>
+                <span>
+                  Turno #{turnoReferencia?.id ? turnoReferencia.id.slice(0, 6) : '------'}
+                </span>
+                {turnoReferencia?.fecha_apertura && (
+                  <span className="font-normal text-slate-600">
+                    · Apertura: {formatearHora(turnoReferencia.fecha_apertura)}
+                  </span>
+                )}
+                {!turnoAbierto && turnoReferencia?.fecha_cierre && (
+                  <span className="font-normal text-slate-600">
+                    · Cierre: {formatearHora(turnoReferencia.fecha_cierre)}
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-600">
+                {turnoAbierto
+                  ? 'Turno activo para cobros y salidas.'
+                  : `Efectivo disponible registrado: S/ ${efectivoEsperado.toFixed(2)} (puede reflejar retiros de gerencia posteriores al cierre). Abre un nuevo turno para operar.`}
+              </p>
+            </div>
+
+            {!turnoAbierto && onAbrirTurno && (
+              <form onSubmit={(e) => void handleAbrirSubmit(e)} className="flex items-center gap-2">
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={montoAperturaInput}
+                  onChange={(e) => setMontoAperturaInput(e.target.value)}
+                  placeholder="Monto inicial"
+                  className="w-28 rounded-xl border border-amber-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-900"
+                />
+                <button
+                  type="submit"
+                  disabled={abriendoTurno}
+                  className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold flex items-center gap-1.5"
+                >
+                  <LockOpen className="w-3.5 h-3.5" />
+                  {abriendoTurno ? 'Abriendo...' : 'Abrir Turno'}
+                </button>
+              </form>
             )}
-            <button
-              type="button"
-              onClick={() => void handleActualizar()}
-              disabled={actualizando}
-              className="px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 flex items-center gap-1.5"
-            >
-              <RefreshCw className={`w-4 h-4 ${actualizando ? 'animate-spin' : ''}`} />
-              Actualizar
-            </button>
-            <button
-              type="button"
-              disabled={!turno}
-              onClick={() => setModalCierreAbierto(true)}
-              className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-45 text-white text-xs font-bold"
-            >
-              Cerrar Turno
-            </button>
-            <button
-              type="button"
-              onClick={() => void onSalir()}
-              className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold"
-            >
-              Salir
-            </button>
           </div>
         </header>
 
@@ -707,7 +830,7 @@ export default function CajaPosPanel({
 
               <button
                 type="submit"
-                disabled={guardandoGasto}
+                disabled={!turnoAbierto || guardandoGasto}
                 className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-sm font-bold"
               >
                 {guardandoGasto ? 'Registrando...' : 'Registrar Salida'}
@@ -789,11 +912,7 @@ export default function CajaPosPanel({
                           {g.motivo || g.concepto || 'Salida sin detalle'}
                         </p>
                         <p className="text-[11px] text-slate-500">
-                          {g.tipo || 'Gasto'} ·{' '}
-                          {new Date(g.created_at).toLocaleTimeString('es-PE', {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })}
+                          {g.tipo || 'Gasto'} · {formatearHora(g.created_at)}
                         </p>
                       </div>
                       <span className="font-black text-amber-700 shrink-0">

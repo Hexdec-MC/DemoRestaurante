@@ -1,5 +1,14 @@
 import { useEffect, useMemo, useState } from 'react'
-import { CheckCircle2, Copy, History, Link2, RefreshCw, Users, Wallet, XCircle } from 'lucide-react'
+import {
+  CheckCircle2,
+  Copy,
+  History,
+  Link2,
+  RefreshCw,
+  Users,
+  Wallet,
+  XCircle,
+} from 'lucide-react'
 import { supabase } from '../../lib/supabase'
 import type { UsuarioCaja } from '../../types/database'
 
@@ -41,9 +50,13 @@ interface Props {
 function getEfectivoTurno(turno: any): number {
   if (!turno) return 0
   if (turno.estado === 'abierto') {
-    return Number(turno.efectivo_sistema ?? turno.efectivo_calculado ?? turno.monto_inicial ?? 0)
+    return Number(
+      turno.efectivo_sistema ?? turno.efectivo_calculado ?? turno.monto_inicial ?? 0
+    )
   }
-  return Number(turno.efectivo_calculado ?? turno.efectivo_declarado ?? turno.efectivo_sistema ?? 0)
+  return Number(
+    turno.efectivo_calculado ?? turno.efectivo_declarado ?? turno.efectivo_sistema ?? 0
+  )
 }
 
 export default function AdminCajerosTab({
@@ -53,14 +66,24 @@ export default function AdminCajerosTab({
   retiros,
   auditoria,
   onRefresh,
-  onNotify
+  onNotify,
 }: Props) {
-  const [nuevoCajero, setNuevoCajero] = useState({ nombre_cajero: '', usuario: '', clave: '' })
+  const [nuevoCajero, setNuevoCajero] = useState({
+    nombre_cajero: '',
+    usuario: '',
+    clave: '',
+  })
   const [turnoRetiroId, setTurnoRetiroId] = useState<string>('')
-  const [tipoRetiro, setTipoRetiro] = useState<'retiro_gerencia' | 'retiro_dueno' | 'deposito_banco'>('retiro_gerencia')
+  const [tipoRetiro, setTipoRetiro] = useState<
+    'retiro_gerencia' | 'retiro_dueno' | 'deposito_banco'
+  >('retiro_gerencia')
   const [montoRetiro, setMontoRetiro] = useState('')
   const [motivoRetiro, setMotivoRetiro] = useState('')
   const [registrandoRetiro, setRegistrandoRetiro] = useState(false)
+
+  // Monto inicial del turno seleccionado
+  const [montoInicialInput, setMontoInicialInput] = useState('')
+  const [guardandoInicial, setGuardandoInicial] = useState(false)
 
   const turnoAbierto = useMemo(
     () => turnos.find((t) => t.estado === 'abierto') ?? null,
@@ -69,7 +92,7 @@ export default function AdminCajerosTab({
 
   useEffect(() => {
     if (turnoAbierto) {
-      setTurnoRetiroId(turnoAbierto.id)
+      setTurnoRetiroId((prev) => prev || turnoAbierto.id)
       return
     }
     if (turnos.length > 0 && !turnos.some((t) => t.id === turnoRetiroId)) {
@@ -78,17 +101,26 @@ export default function AdminCajerosTab({
   }, [turnos, turnoAbierto, turnoRetiroId])
 
   const turnoSeleccionado = useMemo(
-    () => turnos.find((t) => t.id === (turnoRetiroId || turnoAbierto?.id || turnos[0]?.id)) ?? null,
+    () =>
+      turnos.find(
+        (t) => t.id === (turnoRetiroId || turnoAbierto?.id || turnos[0]?.id)
+      ) ?? null,
     [turnos, turnoRetiroId, turnoAbierto?.id]
   )
 
-  const efectivoDisponibleSeleccionado = getEfectivoTurno(turnoSeleccionado)
-  const puedeRetirarTurnoSeleccionado =
-    Boolean(turnoSeleccionado) &&
-    turnoSeleccionado.estado === 'abierto' &&
-    efectivoDisponibleSeleccionado > 0
+  useEffect(() => {
+    if (!turnoSeleccionado) {
+      setMontoInicialInput('')
+      return
+    }
+    setMontoInicialInput(String(Number(turnoSeleccionado.monto_inicial ?? 0)))
+  }, [turnoSeleccionado])
 
-  const enlaceCaja = (c: CajeroConToken) => `${window.location.origin}/caja/acceso?t=${c.token_acceso || ''}`
+  const efectivoDisponibleSeleccionado = getEfectivoTurno(turnoSeleccionado)
+  const esTurnoAbiertoSeleccionado = turnoSeleccionado?.estado === 'abierto'
+
+  const enlaceCaja = (c: CajeroConToken) =>
+    `${window.location.origin}/caja/acceso?t=${c.token_acceso || ''}`
 
   const crearCajero = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -97,7 +129,7 @@ export default function AdminCajerosTab({
       nombre_cajero: nuevoCajero.nombre_cajero.trim(),
       usuario: nuevoCajero.usuario.trim().toLowerCase(),
       clave: nuevoCajero.clave,
-      activo: true
+      activo: true,
     })
     if (error) return onNotify('Error al crear cajero: ' + error.message, 'error')
     setNuevoCajero({ nombre_cajero: '', usuario: '', clave: '' })
@@ -114,52 +146,85 @@ export default function AdminCajerosTab({
       .from('usuarios_caja')
       .update({ token_acceso: nuevoToken, token_activo: true })
       .eq('id', cajero.id)
+      .eq('local_id', localId)
     if (error) return onNotify('No se pudo regenerar el enlace.', 'error')
-    onNotify(`Enlace anterior revocado. Nuevo enlace listo para ${cajero.nombre_cajero}.`)
+    onNotify(
+      `Enlace anterior revocado. Nuevo enlace listo para ${cajero.nombre_cajero}.`
+    )
     onRefresh()
   }
 
-  const ajustarMontoInicial = async (turnoId: string, nuevoMonto: number) => {
-    const turnoActual = turnos.find((t) => t.id === turnoId)
-    const diferencia = nuevoMonto - Number(turnoActual?.monto_inicial ?? 0)
-    const nuevoEfectivo = Math.max(0, Number(turnoActual?.efectivo_sistema ?? 0) + diferencia)
+  const guardarMontoInicial = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!turnoSeleccionado) {
+      return onNotify('Selecciona un turno para ajustar el monto inicial.', 'error')
+    }
+    const nuevoMonto = Number(montoInicialInput)
+    if (Number.isNaN(nuevoMonto) || nuevoMonto < 0) {
+      return onNotify('Monto inicial inválido.', 'error')
+    }
 
-    const { error } = await supabase
-      .from('turnos_caja')
-      .update({
-        monto_inicial: nuevoMonto,
-        efectivo_sistema: nuevoEfectivo,
-        efectivo_calculado: nuevoEfectivo,
-        monto_inicial_bloqueado: true,
-        monto_inicial_editado_por: 'Gerente'
+    setGuardandoInicial(true)
+    try {
+      const diferencia = nuevoMonto - Number(turnoSeleccionado.monto_inicial ?? 0)
+      const nuevoEfectivo = Math.max(
+        0,
+        Number(turnoSeleccionado.efectivo_sistema ?? 0) + diferencia
+      )
+
+      const { error } = await supabase
+        .from('turnos_caja')
+        .update({
+          monto_inicial: nuevoMonto,
+          efectivo_sistema: nuevoEfectivo,
+          efectivo_calculado: nuevoEfectivo,
+          monto_inicial_bloqueado: true,
+          monto_inicial_editado_por: 'Gerente',
+        })
+        .eq('id', turnoSeleccionado.id)
+        .eq('local_id', localId)
+
+      if (error) {
+        return onNotify('No se pudo ajustar el inicial: ' + error.message, 'error')
+      }
+
+      await supabase.from('auditoria_caja').insert({
+        local_id: localId,
+        turno_id: turnoSeleccionado.id,
+        accion: 'ajuste_inicial',
+        motivo: `Monto inicial ajustado a S/ ${nuevoMonto.toFixed(2)}`,
+        actor: 'Gerente',
+        detalle: {
+          nuevo_monto_inicial: nuevoMonto,
+          nuevo_efectivo_sistema: nuevoEfectivo,
+        },
       })
-      .eq('id', turnoId)
-    if (error) return onNotify('No se pudo ajustar el inicial: ' + error.message, 'error')
 
-    await supabase.from('auditoria_caja').insert({
-      local_id: localId,
-      turno_id: turnoId,
-      accion: 'ajuste_inicial',
-      actor: 'Gerente',
-      detalle: { nuevo_monto_inicial: nuevoMonto, nuevo_efectivo_sistema: nuevoEfectivo }
-    })
-    onNotify('Monto inicial ajustado por gerencia.')
-    onRefresh()
+      onNotify('Monto inicial actualizado y auditado.')
+      onRefresh()
+    } finally {
+      setGuardandoInicial(false)
+    }
   }
 
   const registrarRetiro = async (e: React.FormEvent) => {
     e.preventDefault()
     const monto = Number(montoRetiro)
-    if (!turnoSeleccionado || Number.isNaN(monto) || monto <= 0 || !motivoRetiro.trim()) {
+    if (
+      !turnoSeleccionado ||
+      Number.isNaN(monto) ||
+      monto <= 0 ||
+      !motivoRetiro.trim()
+    ) {
       return onNotify('Selecciona turno, monto y motivo.', 'error')
     }
 
-    if (turnoSeleccionado.estado !== 'abierto') {
-      return onNotify('No se pueden registrar retiros sobre un turno cerrado.', 'error')
-    }
+    const momento: 'en_turno' | 'post_cierre' = esTurnoAbiertoSeleccionado
+      ? 'en_turno'
+      : 'post_cierre'
 
     const disponible = getEfectivoTurno(turnoSeleccionado)
-    if (monto > disponible) {
+    if (momento === 'en_turno' && monto > disponible) {
       return onNotify(
         `El retiro (S/ ${monto.toFixed(2)}) supera el efectivo disponible del turno (S/ ${disponible.toFixed(2)}).`,
         'error'
@@ -171,21 +236,24 @@ export default function AdminCajerosTab({
       const { error } = await supabase.from('retiros_gerencia').insert({
         local_id: localId,
         turno_origen_id: turnoSeleccionado.id,
-        momento: 'en_turno',
+        momento,
         tipo: tipoRetiro,
         monto,
         motivo: motivoRetiro.trim(),
-        registrado_por: 'Gerente'
+        registrado_por: 'Gerente',
       })
-      if (error) return onNotify('Error al registrar retiro: ' + error.message, 'error')
+      if (error) {
+        return onNotify('Error al registrar retiro: ' + error.message, 'error')
+      }
 
       await supabase.from('gastos_caja').insert({
         local_id: localId,
         turno_id: turnoSeleccionado.id,
-        concepto: `[Gerencia] ${motivoRetiro.trim()}`,
+        concepto: `[Gerencia ${momento === 'post_cierre' ? 'post-cierre' : 'turno'}] ${motivoRetiro.trim()}`,
+        motivo: motivoRetiro.trim(),
         monto,
         tipo: tipoRetiro,
-        registrado_por: 'Gerente'
+        registrado_por: 'Gerente',
       })
 
       const nuevoEfectivo = Math.max(0, disponible - monto)
@@ -193,26 +261,39 @@ export default function AdminCajerosTab({
         .from('turnos_caja')
         .update({
           efectivo_sistema: nuevoEfectivo,
-          efectivo_calculado: nuevoEfectivo
+          efectivo_calculado: nuevoEfectivo,
         })
         .eq('id', turnoSeleccionado.id)
+        .eq('local_id', localId)
 
       if (turnoError) {
-        return onNotify('Retiro guardado, pero falló actualizar el turno: ' + turnoError.message, 'error')
+        return onNotify(
+          'Retiro guardado, pero falló actualizar el turno: ' + turnoError.message,
+          'error'
+        )
       }
 
       await supabase.from('auditoria_caja').insert({
         local_id: localId,
         turno_id: turnoSeleccionado.id,
-        accion: tipoRetiro,
+        accion: momento === 'post_cierre' ? 'retiro_post_cierre' : tipoRetiro,
         motivo: motivoRetiro.trim(),
         actor: 'Gerente',
-        detalle: { monto, tipo: tipoRetiro, momento: 'en_turno', saldo_restante: nuevoEfectivo }
+        detalle: {
+          monto,
+          tipo: tipoRetiro,
+          momento,
+          saldo_restante: nuevoEfectivo,
+        },
       })
 
       setMontoRetiro('')
       setMotivoRetiro('')
-      onNotify('Retiro en turno registrado y descontado del efectivo.')
+      onNotify(
+        momento === 'post_cierre'
+          ? 'Retiro post-cierre registrado y reflejado en el saldo del turno.'
+          : 'Retiro en turno registrado y descontado del efectivo.'
+      )
       onRefresh()
     } finally {
       setRegistrandoRetiro(false)
@@ -221,31 +302,56 @@ export default function AdminCajerosTab({
 
   return (
     <div className="space-y-6">
-      {turnoAbierto && (
-        <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
-          <div>
-            <p className="font-bold text-amber-950">Turno abierto actual</p>
-            <p className="text-amber-800">
-              Inicial: <strong>S/ {Number(turnoAbierto.monto_inicial || 0).toFixed(2)}</strong> • Efectivo sistema:{' '}
-              <strong>S/ {getEfectivoTurno(turnoAbierto).toFixed(2)}</strong> • Digital:{' '}
-              <strong>S/ {Number(turnoAbierto.total_yape_plin || 0).toFixed(2)}</strong>
+      {/* Banner de resumen + Monto inicial editable */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-xs flex flex-wrap items-center justify-between gap-4 text-xs">
+        <div className="space-y-0.5">
+          <p className="font-bold text-slate-900">
+            {turnoAbierto
+              ? `Turno abierto #${String(turnoAbierto.id).slice(0, 6)}`
+              : turnoSeleccionado
+                ? `Último turno #${String(turnoSeleccionado.id).slice(0, 6)} (${turnoSeleccionado.estado})`
+                : 'Sin turnos registrados'}
+          </p>
+          {turnoSeleccionado && (
+            <p className="text-slate-600">
+              Inicial:{' '}
+              <strong>
+                S/ {Number(turnoSeleccionado.monto_inicial || 0).toFixed(2)}
+              </strong>{' '}
+              • Efectivo sistema:{' '}
+              <strong>S/ {efectivoDisponibleSeleccionado.toFixed(2)}</strong> •
+              Digital:{' '}
+              <strong>
+                S/ {Number(turnoSeleccionado.total_yape_plin || 0).toFixed(2)}
+              </strong>
             </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              const val = prompt('Nuevo monto inicial (S/):', String(turnoAbierto.monto_inicial ?? 0))
-              if (val === null) return
-              const num = Number(val)
-              if (Number.isNaN(num) || num < 0) return onNotify('Monto inválido.', 'error')
-              void ajustarMontoInicial(turnoAbierto.id, num)
-            }}
-            className="bg-amber-600 text-white px-3.5 py-2 rounded-xl font-bold"
-          >
-            Ajustar inicial (Gerente)
-          </button>
+          )}
         </div>
-      )}
+
+        {turnoSeleccionado && (
+          <form
+            onSubmit={(e) => void guardarMontoInicial(e)}
+            className="flex flex-wrap items-center gap-2"
+          >
+            <label className="font-semibold text-slate-600">Monto inicial:</label>
+            <input
+              type="number"
+              step="0.01"
+              min="0"
+              value={montoInicialInput}
+              onChange={(e) => setMontoInicialInput(e.target.value)}
+              className="w-28 bg-slate-50 border border-slate-300 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-900"
+            />
+            <button
+              type="submit"
+              disabled={guardandoInicial}
+              className="bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white px-3.5 py-1.5 rounded-xl font-bold"
+            >
+              {guardandoInicial ? 'Guardando...' : 'Guardar inicial'}
+            </button>
+          </form>
+        )}
+      </div>
 
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
         <div className="xl:col-span-2 bg-white border border-slate-200 p-5 rounded-2xl shadow-xs space-y-3">
@@ -260,17 +366,28 @@ export default function AdminCajerosTab({
               `Caja (${c.nombre_cajero}): ${url}\nUsuario: ${c.usuario}`
             )}`
             return (
-              <div key={c.id} className="bg-slate-50 border border-slate-200 p-4 rounded-xl space-y-2.5">
+              <div
+                key={c.id}
+                className="bg-slate-50 border border-slate-200 p-4 rounded-xl space-y-2.5"
+              >
                 <div className="flex items-center justify-between gap-3">
                   <div className="min-w-0">
                     <p className="font-bold text-slate-900">{c.nombre_cajero}</p>
-                    <p className="text-xs text-slate-500 font-mono">Usuario: {c.usuario}</p>
-                    <p className="text-[11px] text-slate-400 font-mono truncate">{ok ? url : 'Sin token'}</p>
+                    <p className="text-xs text-slate-500 font-mono">
+                      Usuario: {c.usuario}
+                    </p>
+                    <p className="text-[11px] text-slate-400 font-mono truncate">
+                      {ok ? url : 'Sin token'}
+                    </p>
                   </div>
                   <button
                     type="button"
                     onClick={async () => {
-                      await supabase.from('usuarios_caja').update({ activo: !c.activo }).eq('id', c.id)
+                      await supabase
+                        .from('usuarios_caja')
+                        .update({ activo: !c.activo })
+                        .eq('id', c.id)
+                        .eq('local_id', localId)
                       onNotify('Estado actualizado.')
                       onRefresh()
                     }}
@@ -280,7 +397,11 @@ export default function AdminCajerosTab({
                         : 'bg-slate-200 text-slate-600'
                     }`}
                   >
-                    {c.activo ? <CheckCircle2 className="w-3.5 h-3.5" /> : <XCircle className="w-3.5 h-3.5" />}
+                    {c.activo ? (
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                    ) : (
+                      <XCircle className="w-3.5 h-3.5" />
+                    )}
                     {c.activo ? 'Activo' : 'Inactivo'}
                   </button>
                 </div>
@@ -320,13 +441,18 @@ export default function AdminCajerosTab({
         </div>
 
         <div className="space-y-6">
-          <form onSubmit={crearCajero} className="bg-white border border-slate-200 p-5 rounded-2xl shadow-xs space-y-3">
+          <form
+            onSubmit={crearCajero}
+            className="bg-white border border-slate-200 p-5 rounded-2xl shadow-xs space-y-3"
+          >
             <h2 className="font-bold text-slate-900">Crear Usuario de Caja</h2>
             <input
               type="text"
               placeholder="Nombre"
               value={nuevoCajero.nombre_cajero}
-              onChange={(e) => setNuevoCajero({ ...nuevoCajero, nombre_cajero: e.target.value })}
+              onChange={(e) =>
+                setNuevoCajero({ ...nuevoCajero, nombre_cajero: e.target.value })
+              }
               className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-sm"
               required
             />
@@ -334,7 +460,9 @@ export default function AdminCajerosTab({
               type="text"
               placeholder="Usuario (ej: caja1)"
               value={nuevoCajero.usuario}
-              onChange={(e) => setNuevoCajero({ ...nuevoCajero, usuario: e.target.value })}
+              onChange={(e) =>
+                setNuevoCajero({ ...nuevoCajero, usuario: e.target.value })
+              }
               className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-sm"
               required
             />
@@ -342,20 +470,30 @@ export default function AdminCajerosTab({
               type="password"
               placeholder="Contraseña"
               value={nuevoCajero.clave}
-              onChange={(e) => setNuevoCajero({ ...nuevoCajero, clave: e.target.value })}
+              onChange={(e) =>
+                setNuevoCajero({ ...nuevoCajero, clave: e.target.value })
+              }
               className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-sm"
               required
             />
-            <button type="submit" className="w-full bg-blue-600 text-white font-bold py-2.5 rounded-xl text-sm">
+            <button
+              type="submit"
+              className="w-full bg-blue-600 text-white font-bold py-2.5 rounded-xl text-sm"
+            >
               Crear Cajero
             </button>
           </form>
 
-          <form onSubmit={registrarRetiro} className="bg-white border border-slate-200 p-5 rounded-2xl shadow-xs space-y-3">
+          <form
+            onSubmit={registrarRetiro}
+            className="bg-white border border-slate-200 p-5 rounded-2xl shadow-xs space-y-3"
+          >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Wallet className="w-4 h-4 text-emerald-700" />
-                <h2 className="font-bold text-slate-900 text-sm">Retiro de Gerencia</h2>
+                <h2 className="font-bold text-slate-900 text-sm">
+                  Retiro de Gerencia
+                </h2>
               </div>
               <span className="text-[11px] font-bold text-slate-600">
                 Disp: S/ {efectivoDisponibleSeleccionado.toFixed(2)}
@@ -369,6 +507,7 @@ export default function AdminCajerosTab({
             >
               {turnos.map((t) => (
                 <option key={t.id} value={t.id}>
+                  #{String(t.id).slice(0, 6)} ·{' '}
                   {t.estado === 'abierto' ? 'ABIERTO' : 'CERRADO'} —{' '}
                   {t.estado === 'abierto' ? 'Efectivo' : 'Cierre'}: S/{' '}
                   {getEfectivoTurno(t).toFixed(2)}
@@ -376,9 +515,10 @@ export default function AdminCajerosTab({
               ))}
             </select>
 
-            {turnoSeleccionado && turnoSeleccionado.estado !== 'abierto' && (
-              <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-                Este turno está cerrado. Selecciona un turno abierto para retirar efectivo.
+            {turnoSeleccionado && !esTurnoAbiertoSeleccionado && (
+              <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                Turno cerrado: se registrará como <strong>retiro post-cierre</strong> y
+                quedará visible para la caja al reingresar.
               </p>
             )}
 
@@ -387,7 +527,9 @@ export default function AdminCajerosTab({
               onChange={(e) => setTipoRetiro(e.target.value as any)}
               className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs"
             >
-              <option value="retiro_gerencia">Compra grande / Retiro gerencia</option>
+              <option value="retiro_gerencia">
+                Compra grande / Retiro gerencia
+              </option>
               <option value="retiro_dueno">Retiro dueño</option>
               <option value="deposito_banco">Depósito banco</option>
             </select>
@@ -395,7 +537,11 @@ export default function AdminCajerosTab({
               type="number"
               step="0.10"
               min="0.10"
-              max={efectivoDisponibleSeleccionado > 0 ? efectivoDisponibleSeleccionado : undefined}
+              max={
+                esTurnoAbiertoSeleccionado && efectivoDisponibleSeleccionado > 0
+                  ? efectivoDisponibleSeleccionado
+                  : undefined
+              }
               placeholder="Monto (S/)"
               value={montoRetiro}
               onChange={(e) => setMontoRetiro(e.target.value)}
@@ -412,10 +558,14 @@ export default function AdminCajerosTab({
             />
             <button
               type="submit"
-              disabled={registrandoRetiro || !puedeRetirarTurnoSeleccionado}
+              disabled={registrandoRetiro || !turnoSeleccionado}
               className="w-full bg-slate-900 disabled:opacity-45 text-white font-bold py-2.5 rounded-xl text-xs"
             >
-              {registrandoRetiro ? 'Registrando...' : 'Registrar Retiro'}
+              {registrandoRetiro
+                ? 'Registrando...'
+                : esTurnoAbiertoSeleccionado
+                  ? 'Registrar Retiro'
+                  : 'Registrar Retiro Post-Cierre'}
             </button>
           </form>
         </div>
@@ -426,14 +576,22 @@ export default function AdminCajerosTab({
           <h3 className="font-bold text-slate-900 text-sm">Retiros de Gerencia</h3>
           <div className="space-y-2 max-h-60 overflow-y-auto text-xs">
             {retiros.map((r) => (
-              <div key={r.id} className="bg-slate-50 border border-slate-200 rounded-xl p-3 flex justify-between items-center gap-2">
+              <div
+                key={r.id}
+                className="bg-slate-50 border border-slate-200 rounded-xl p-3 flex justify-between items-center gap-2"
+              >
                 <div>
                   <p className="font-bold text-slate-800">{r.motivo}</p>
                   <p className="text-[11px] text-slate-500">
-                    {r.momento === 'post_cierre' ? 'Histórico post-cierre' : 'En turno (descontado)'} • {r.tipo}
+                    {r.momento === 'post_cierre'
+                      ? 'Histórico post-cierre'
+                      : 'En turno (descontado)'}{' '}
+                    • {r.tipo}
                   </p>
                 </div>
-                <span className="font-extrabold text-slate-900">S/ {Number(r.monto).toFixed(2)}</span>
+                <span className="font-extrabold text-slate-900">
+                  S/ {Number(r.monto).toFixed(2)}
+                </span>
               </div>
             ))}
           </div>
@@ -446,12 +604,17 @@ export default function AdminCajerosTab({
           </div>
           <div className="space-y-2 max-h-60 overflow-y-auto text-xs">
             {auditoria.map((a) => (
-              <div key={a.id} className="bg-slate-50 border border-slate-200 rounded-xl p-3">
+              <div
+                key={a.id}
+                className="bg-slate-50 border border-slate-200 rounded-xl p-3"
+              >
                 <div className="flex justify-between font-bold text-slate-800">
                   <span>{a.accion}</span>
                   <span className="text-slate-500">{a.actor || 'Sistema'}</span>
                 </div>
-                {a.motivo && <p className="text-slate-600 mt-0.5">Motivo: {a.motivo}</p>}
+                {a.motivo && (
+                  <p className="text-slate-600 mt-0.5">Motivo: {a.motivo}</p>
+                )}
               </div>
             ))}
           </div>
